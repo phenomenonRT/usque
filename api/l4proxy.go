@@ -449,10 +449,22 @@ func (p *L4Proxy) tryCandidate(ctx context.Context, cand TunnelCandidate) (*l4HT
 		return nil, err
 	}
 
+	quicConfig := p.effectiveQUICConfig(cand)
+
+	// Приманка (--bypass-fake-ttl) уходит до настоящего Initial, на том же
+	// сокете: тот же источник, тот же путь, но до Cloudflare не доедет. См.
+	// masque.go:connectTunnelHTTP3 — тот же приём для туннеля/HTTP-прокси.
+	if cand.FakeTTL > 0 {
+		size := cand.FakeTTLSize
+		if size <= 0 && quicConfig != nil {
+			size = int(quicConfig.InitialPacketSize)
+		}
+		sendFakeQUICInitial(udpConn, endpoint, cand.FakeTTL, size)
+	}
+
 	// without ConnectionIDLength set, backend occasionally throws PROTOCOL_VIOLATION
 	// and that closes our connection
 	qtr := &quic.Transport{Conn: udpConn, ConnectionIDLength: 20}
-	quicConfig := p.effectiveQUICConfig(cand)
 	quicConn, err := qtr.Dial(attemptCtx, endpoint, cand.TLSConfig, quicConfig)
 	if err != nil {
 		_ = udpConn.Close()

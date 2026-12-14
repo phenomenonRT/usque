@@ -313,6 +313,13 @@ func checkCandidate(ctx context.Context, cand api.TunnelCandidate, keepalivePeri
 	if cand.LocalPort > 0 && !cand.UseHTTP2 {
 		opts = append(opts, api.WithLocalUDPPort(cand.LocalPort))
 	}
+	if cand.FakeTTL > 0 && !cand.UseHTTP2 {
+		fakeSize := cand.FakeTTLSize
+		if fakeSize <= 0 {
+			fakeSize = int(size)
+		}
+		opts = append(opts, api.WithFakeQUICInitial(cand.FakeTTL, fakeSize))
+	}
 
 	udpConn, tr, ipConn, rsp, err := api.ConnectTunnel(
 		attemptCtx,

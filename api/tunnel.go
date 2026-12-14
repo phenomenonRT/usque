@@ -497,6 +497,13 @@ func tryCandidate(lifetimeCtx context.Context, dialCtx context.Context, cfg Main
 	if cand.LocalPort > 0 && !cand.UseHTTP2 {
 		opts = append(opts, WithLocalUDPPort(cand.LocalPort))
 	}
+	if cand.FakeTTL > 0 && !cand.UseHTTP2 {
+		fakeSize := cand.FakeTTLSize
+		if fakeSize <= 0 {
+			fakeSize = int(initialPacketSize)
+		}
+		opts = append(opts, WithFakeQUICInitial(cand.FakeTTL, fakeSize))
+	}
 	opts = append(opts, WithDialCancel(dialCtx))
 
 	log.Printf("Establishing MASQUE connection to %s (%s)", cand.Endpoint, cand.Label)

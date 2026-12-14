@@ -123,6 +123,8 @@ type ConnectOption func(*connectOptions)
 type connectOptions struct {
 	localPort int
 	dialCtx   context.Context
+	fakeTTL   int
+	fakeSize  int
 }
 
 // WithLocalUDPPort задаёт порт источника для QUIC-сокета (0 — системный).
@@ -141,6 +143,19 @@ func WithLocalUDPPort(port int) ConnectOption {
 func WithDialCancel(ctx context.Context) ConnectOption {
 	return func(o *connectOptions) {
 		o.dialCtx = ctx
+	}
+}
+
+// WithFakeQUICInitial включает отправку пакета-приманки (см. FakeQUICInitial)
+// перед настоящим QUIC Initial: та же датаграмма по форме, но с заниженным
+// TTL/hop limit ttl, которая не должна доехать до Cloudflare, но должна быть
+// видна ТСПУ на более близких хопах. size — желаемый размер датаграммы (0 —
+// использовать тот же размер, что и у настоящего первого пакета). Только для
+// QUIC: у HTTP/2-кандидатов своего UDP-сокета нет, опция там не действует.
+func WithFakeQUICInitial(ttl, size int) ConnectOption {
+	return func(o *connectOptions) {
+		o.fakeTTL = ttl
+		o.fakeSize = size
 	}
 }
 
@@ -280,7 +295,7 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		udpConn, tr, ipConn, rsp, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint, options.localPort, abort)
+		udpConn, tr, ipConn, rsp, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint, options.localPort, options.fakeTTL, options.fakeSize, abort)
 		if err == nil {
 			if abort.disarm() {
 				closePartialConnection(ipConn, tr, udpConn)
@@ -299,7 +314,7 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 	return nil, nil, nil, nil, fmt.Errorf("failed to dial connect-ip: %w", lastErr)
 }
 
-func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr, localPort int, abort *dialAborter) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr, localPort, fakeTTL, fakeSize int, abort *dialAborter) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
 	var udpConn *net.UDPConn
 	var err error
 	if endpoint.IP.To4() == nil {
@@ -319,6 +334,16 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 	// Закрытие сокета прерывает и рукопожатие, и ожидание ответа: QUIC-соединение
 	// живёт на этом сокете.
 	abort.track(udpConn)
+
+	// Приманка (--bypass-fake-ttl) уходит до настоящего Initial, на том же
+	// сокете: тот же источник, тот же путь, но до Cloudflare не доедет.
+	if fakeTTL > 0 {
+		size := fakeSize
+		if size <= 0 && quicConfig != nil {
+			size = int(quicConfig.InitialPacketSize)
+		}
+		sendFakeQUICInitial(udpConn, endpoint, fakeTTL, size)
+	}
 
 	// without ConnectionIDLength set, backend occasionally throws PROTOCOL_VIOLATION
 	// and that closes our connection

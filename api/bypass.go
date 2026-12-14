@@ -2,9 +2,13 @@ package api
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"math/rand/v2"
 	"net"
 	"time"
+
+	"golang.org/x/net/ipv4"
+	"golang.org/x/net/ipv6"
 )
 
 // TLSFragmentConfig управляет разбиением TLS ClientHello на несколько TCP-сегментов.
@@ -15,7 +19,18 @@ import (
 // шаблон, а удалённый сервер без проблем собирает поток TCP.
 //
 // Нулевая конфигурация выключена. Auto включает разбиение по имени сервера,
-// Sizes задаёт сегменты явно и имеет приоритет.
+// Multisplit — разбиение по всей записи мелкими кусками (аналог одноимённого
+// режима zapret), Sizes задаёт сегменты явно и имеет приоритет над обоими.
+//
+// Здесь нет режима «disorder» (отправка сегментов не по порядку). У zapret он
+// работает, потому что пакеты инжектятся через nfqueue с настоящими TCP
+// seq-номерами независимо от физического порядка передачи. На обычном
+// net.Conn такой возможности нет: ядро присваивает seq строго по порядку
+// вызовов Write, поэтому перестановка Write-вызовов не меняет порядок
+// передачи «ниже» потока, а просто переставляет местами сами байты —
+// получится не обфусцированный, а испорченный ClientHello. Честная реализация
+// требует сырых сокетов (CAP_NET_RAW) и платформозависима, поэтому её здесь
+// нет.
 type TLSFragmentConfig struct {
 	// Auto — рвать ClientHello внутри имени сервера (SNI).
 	Auto bool
@@ -26,6 +41,16 @@ type TLSFragmentConfig struct {
 	// Jitter — максимальное случайное смещение (в байтах, ±) точек разрыва.
 	// Без него точка разрыва постоянна, а значит сама является признаком.
 	Jitter int
+	// Multisplit — резать не только SNI, а всю запись ClientHello на мелкие
+	// куски размера MultisplitSize (± Jitter). Применяется, если Sizes не
+	// заданы. В отличие от Auto, не требует разбора ClientHello целиком и
+	// работает, даже если SNI не найден или отсутствует (--bypass-no-sni).
+	Multisplit bool
+	// MultisplitSize — размер куска в режиме Multisplit. По умолчанию (0) — 2
+	// байта: оригинальный режим zapret режет TCP-поток по одному байту, но для
+	// TLS-записи двух байт обычно достаточно, чтобы никакая сигнатура не
+	// целиком помещалась в один сегмент, и это вдвое меньше сегментов.
+	MultisplitSize int
 }
 
 // DefaultTLSFragmentConfig возвращает конфигурацию с автоматическим разбиением
@@ -36,7 +61,7 @@ func DefaultTLSFragmentConfig() *TLSFragmentConfig {
 
 // Enabled сообщает, есть ли смысл заворачивать соединение во фрагментатор.
 func (c *TLSFragmentConfig) Enabled() bool {
-	return c != nil && (c.Auto || len(c.Sizes) > 0)
+	return c != nil && (c.Auto || c.Multisplit || len(c.Sizes) > 0)
 }
 
 // TunnelCandidate — одна проверяемая комбинация «SNI + адрес сервера + транспорт».
@@ -53,6 +78,15 @@ type TunnelCandidate struct {
 	// (некоторые DPI фильтруют по нему). Требует прав на привилегированные
 	// порты; при неудаче попытка просто провалится.
 	LocalPort int
+	// FakeTTL, когда не ноль, включает отправку пакета-приманки перед
+	// настоящим QUIC Initial: датаграмма того же вида, но с заниженным
+	// TTL/hop limit, которая не должна доехать до Cloudflare, но должна быть
+	// видна ТСПУ на более близких хопах. См. FakeQUICInitial. Только для QUIC
+	// (игнорируется у HTTP/2-кандидатов — там нет отдельных UDP-пакетов).
+	FakeTTL int
+	// FakeTTLSize — размер пакета-приманки в байтах. 0 — такой же размер, как
+	// у настоящего первого QUIC-пакета этой попытки.
+	FakeTTLSize int
 }
 
 // wrapTLSFragment оборачивает соединение так, чтобы первый Write (TLS ClientHello)
@@ -160,13 +194,17 @@ func (c *fragmentConn) flush() error {
 // planFor выбирает, на какие сегменты разрезать первую запись ClientHello.
 // Возвращаются размеры сегментов (как у явных Sizes), а не смещения.
 //
-// Явные Sizes имеют приоритет. Иначе берутся две точки внутри имени сервера
-// (SNI): именно его ищет DPI, и разрыв внутри имени не даёт собрать шаблон — ни
-// цельного имени, ни цельного ClientHello. Если ClientHello разобрать не
-// удалось, используется классический разрыв после первого байта.
+// Явные Sizes имеют приоритет. Затем Multisplit — резать всю запись мелкими
+// кусками. Иначе (Auto) берутся две точки внутри имени сервера (SNI): именно
+// его ищет DPI, и разрыв внутри имени не даёт собрать шаблон — ни цельного
+// имени, ни цельного ClientHello. Если ClientHello разобрать не удалось,
+// используется классический разрыв после первого байта.
 func (c *TLSFragmentConfig) planFor(buf []byte) []int {
 	if len(c.Sizes) > 0 {
 		return c.Sizes
+	}
+	if c.Multisplit {
+		return c.multisplitPlan(len(buf))
 	}
 	start, end, ok := clientHelloSNI(buf)
 	if !ok || end-start < 3 {
@@ -192,6 +230,39 @@ func (c *TLSFragmentConfig) planFor(buf []byte) []int {
 	}
 	if len(sizes) == 0 {
 		return []int{1}
+	}
+	return sizes
+}
+
+// multisplitPlan режет запись длиной total на мелкие куски по MultisplitSize
+// байт (± Jitter), независимо от того, где внутри записи лежит SNI. Это
+// клиентский аналог режима "multisplit" у zapret: вместо точечного разрыва
+// имени сервера — дробление всей записи, так что ни один сегмент не содержит
+// сигнатуры целиком, даже если DPI ищет что-то помимо SNI (ALPN, версию TLS и
+// т.п.), и обфускация не зависит от того, нашёлся ли SNI в ClientHello вообще.
+func (c *TLSFragmentConfig) multisplitPlan(total int) []int {
+	chunk := c.MultisplitSize
+	if chunk <= 0 {
+		chunk = 2
+	}
+	if total <= 0 {
+		return nil
+	}
+
+	var sizes []int
+	for total > 0 {
+		n := chunk
+		if c.Jitter > 0 {
+			n += rand.IntN(2*c.Jitter+1) - c.Jitter
+		}
+		if n < 1 {
+			n = 1
+		}
+		if n > total {
+			n = total
+		}
+		sizes = append(sizes, n)
+		total -= n
 	}
 	return sizes
 }
@@ -294,6 +365,118 @@ func clientHelloSNI(buf []byte) (start, end int, ok bool) {
 		return p + 5, p + 5 + hostLen, hostLen > 0
 	}
 	return 0, 0, false
+}
+
+// FakeQUICInitial строит пакет-приманку в форме QUIC Initial (RFC 9000 §17.2.2):
+// корректные поля версии и длины, но случайное содержимое — валидным
+// QUIC-пакетом (криптографически) он не является, и не обязан быть.
+//
+// Смысл не в том, чтобы обмануть Cloudflare — он не увидит эту датаграмму
+// вовсе из-за заниженного TTL (см. sendFakeQUICInitial), — а в том, чтобы дать
+// ТСПУ на более близких хопах нечто похожее на начало нового QUIC-соединения,
+// отдельное от настоящего Initial, который уходит следом с обычным TTL. Это
+// адаптация приёма "fake" из zapret к QUIC: там поддельный сегмент инжектится
+// в то же TCP-соединение и требует сырых сокетов (нужно вмешиваться в поток,
+// которым уже управляет ядро); здесь это независимая UDP-датаграмма, для
+// которой достаточно обычного сокета и обычной опции TTL — ни то, ни другое
+// не требует привилегий.
+//
+// size — желаемый общий размер датаграммы в байтах; значения меньше 1200
+// (минимум для Initial по RFC 9000) поднимаются до 1200.
+func FakeQUICInitial(size int) []byte {
+	if size < 1200 {
+		size = 1200
+	}
+
+	dcidLen := 8 + rand.IntN(13) // 8..20, как ConnectionIDLength у настоящего транспорта
+	scidLen := 8 + rand.IntN(13)
+	pnLen := 1 + rand.IntN(4) // 1..4 байта номера пакета
+
+	pkt := make([]byte, 0, size)
+	// Первый байт: Header Form=1, Fixed=1, тип=00 (Initial), Reserved=00,
+	// длина номера пакета - 1.
+	pkt = append(pkt, 0xC0|byte(pnLen-1))
+	pkt = binary.BigEndian.AppendUint32(pkt, 1) // версия: QUIC v1
+	pkt = append(pkt, byte(dcidLen))
+	pkt = appendRandomBytes(pkt, dcidLen)
+	pkt = append(pkt, byte(scidLen))
+	pkt = appendRandomBytes(pkt, scidLen)
+	pkt = append(pkt, 0x00) // Token Length = 0 (однобайтовый varint)
+
+	// Место под Length (varint, 2-байтовая форма — с запасом хватает на любой
+	// размер датаграммы, с которым работает usque). Перезаписывается ниже,
+	// когда известна фактическая длина остатка.
+	lengthPos := len(pkt)
+	pkt = append(pkt, 0, 0)
+	pkt = appendRandomBytes(pkt, pnLen)
+
+	remaining := size - len(pkt)
+	if remaining < 0 {
+		remaining = 0
+	}
+	pkt = appendRandomBytes(pkt, remaining)
+
+	payloadLen := pnLen + remaining
+	binary.BigEndian.PutUint16(pkt[lengthPos:], uint16(payloadLen)|0x4000)
+
+	if len(pkt) > size {
+		pkt = pkt[:size]
+	}
+	return pkt
+}
+
+// appendRandomBytes дописывает n случайных байт к dst. Случайность здесь не
+// криптографическая — пакет и так не является настоящим QUIC-соединением,
+// важно лишь не иметь постоянного содержимого (оно само стало бы признаком).
+func appendRandomBytes(dst []byte, n int) []byte {
+	for n >= 8 {
+		dst = binary.BigEndian.AppendUint64(dst, rand.Uint64())
+		n -= 8
+	}
+	if n > 0 {
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], rand.Uint64())
+		dst = append(dst, buf[:n]...)
+	}
+	return dst
+}
+
+// sendFakeQUICInitial отправляет пакет-приманку (FakeQUICInitial) на endpoint
+// с заниженным TTL/hop limit, затем возвращает TTL сокета к исходному
+// значению, чтобы оно не повлияло на последующее настоящее подключение по
+// тому же сокету. Ошибки не возвращаются и не логируются здесь: неудача
+// приманки не должна мешать установлению настоящего туннеля, который
+// выполняется сразу вслед за этим вызовом.
+func sendFakeQUICInitial(conn *net.UDPConn, endpoint *net.UDPAddr, ttl, size int) {
+	if conn == nil || endpoint == nil || ttl <= 0 {
+		return
+	}
+	pkt := FakeQUICInitial(size)
+
+	if endpoint.IP.To4() != nil {
+		pc := ipv4.NewConn(conn)
+		orig, err := pc.TTL()
+		if err != nil {
+			return
+		}
+		if pc.SetTTL(ttl) != nil {
+			return
+		}
+		_, _ = conn.WriteToUDP(pkt, endpoint)
+		_ = pc.SetTTL(orig)
+		return
+	}
+
+	pc := ipv6.NewConn(conn)
+	orig, err := pc.HopLimit()
+	if err != nil {
+		return
+	}
+	if pc.SetHopLimit(ttl) != nil {
+		return
+	}
+	_, _ = conn.WriteToUDP(pkt, endpoint)
+	_ = pc.SetHopLimit(orig)
 }
 
 // writeAll пишет весь буфер, повторяя Write при короткой записи.
