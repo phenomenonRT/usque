@@ -3,6 +3,8 @@ package internal
 import (
 	"crypto/tls"
 	"fmt"
+	"math/rand/v2"
+	"net"
 	"strings"
 )
 
@@ -177,6 +179,67 @@ func TunnelMTUForPacketSize(packetSize uint16) int {
 // разрыва TLS ClientHello. Без него точки разрыва постоянны и сами становятся
 // признаком.
 const BypassFragmentJitter = 2
+
+// RandomHostsInCIDRv4 возвращает до n уникальных IPv4-адресов, случайно
+// выбранных внутри перечисленных /24-подсетей (обычно BypassCIDRsV4),
+// исключая адреса из exclude. Нужна для --bypass-ip-sweep: адреса из
+// BypassEndpointsV4 — это ровно те немногие, что явно перечислены в этом
+// файле и потому первыми попадут в любой список блокировки, а анонсируемая
+// Cloudflare подсеть /24 обычно отвечает тем же аникастом целиком. Если n
+// больше, чем нашлось новых адресов, возвращается сколько получилось — без
+// ошибки.
+//
+// Поддерживаются только /24: это весь набор известных подсетей Cloudflare для
+// WARP/MASQUE (см. BypassCIDRsV4). Для IPv6 (/48 в BypassCIDRsV6) случайный
+// перебор не делается и эта функция его не поддерживает: угадать живой адрес
+// среди 2^80 возможных для нас непосильно, такой перебор только распылил бы
+// усилия впустую.
+func RandomHostsInCIDRv4(cidrs []string, n int, exclude map[string]struct{}) []string {
+	if n <= 0 {
+		return nil
+	}
+
+	var bases [][4]byte
+	for _, c := range cidrs {
+		ip, ipnet, err := net.ParseCIDR(c)
+		if err != nil || ip.To4() == nil {
+			continue
+		}
+		ones, bits := ipnet.Mask.Size()
+		if bits != 32 || ones != 24 {
+			continue // поддерживаются только /24
+		}
+		base := ipnet.IP.To4()
+		if base == nil {
+			continue
+		}
+		var b [4]byte
+		copy(b[:], base)
+		bases = append(bases, b)
+	}
+	if len(bases) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(exclude)+n)
+	for k := range exclude {
+		seen[k] = struct{}{}
+	}
+
+	var out []string
+	maxAttempts := n * 20 // с запасом, чтобы не зациклиться при частых повторах
+	for attempts := 0; len(out) < n && attempts < maxAttempts; attempts++ {
+		b := bases[rand.IntN(len(bases))]
+		b[3] = byte(1 + rand.IntN(254)) // 1..254: не сеть (.0) и не broadcast (.255)
+		ip := net.IPv4(b[0], b[1], b[2], b[3]).String()
+		if _, ok := seen[ip]; ok {
+			continue
+		}
+		seen[ip] = struct{}{}
+		out = append(out, ip)
+	}
+	return out
+}
 
 // TLSCurvesForName переводит имя профиля кривых TLS в список для tls.Config.
 //

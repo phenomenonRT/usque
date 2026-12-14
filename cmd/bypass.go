@@ -109,6 +109,8 @@ func addBypassFlags(c *cobra.Command) {
 		"В режиме --bypass перед настоящим QUIC Initial слать пакет-приманку с этим TTL/hop limit (аналог режима fake из zapret, адаптированный под QUIC): приманка не долетает до Cloudflare, но видна ТСПУ на более близких хопах. 0 — выключено (по умолчанию). Значение подбирается опытным путём (обычно 3-6 хопов до первого узла провайдера, который делает DPI); traceroute до адреса Cloudflare подскажет ориентир.")
 	c.Flags().Int("bypass-fake-ttl-size", 0,
 		"Размер пакета-приманки в байтах для --bypass-fake-ttl. 0 — такой же размер, как у настоящего первого QUIC-пакета.")
+	c.Flags().Int("bypass-ip-sweep", 0,
+		"В режиме --bypass добавить в перебор ещё N случайных IPv4-адресов из тех же документированных подсетей Cloudflare (BypassCIDRsV4) — на случай, если ТСПУ блокирует именно зашитые в программу адреса, а не подсеть целиком. 0 — выключено (по умолчанию). Для IPv6 не поддерживается.")
 	c.Flags().Duration("connect-timeout", 0,
 		"Таймаут одной попытки при переборе (--bypass). 0 — по умолчанию 5s.")
 	c.Flags().Int("bypass-parallel", 3,
@@ -292,6 +294,25 @@ func prepareBypass(cmd *cobra.Command, a bypassArgs) (bypassSetup, error) {
 	if a.useIPv6 {
 		pool = internal.BypassEndpointsV6
 	}
+
+	// --bypass-ip-sweep: добавить случайные адреса из тех же подсетей
+	// Cloudflare — на случай, если заблокированы именно задокументированные
+	// адреса из pool, а не вся подсеть целиком. Только для IPv4 (см.
+	// internal.RandomHostsInCIDRv4), по умолчанию выключено.
+	ipSweep, err := cmd.Flags().GetInt("bypass-ip-sweep")
+	if err != nil {
+		return s, err
+	}
+	if ipSweep > 0 && !a.useIPv6 {
+		exclude := make(map[string]struct{}, len(pool))
+		for _, ip := range pool {
+			exclude[ip] = struct{}{}
+		}
+		if extra := internal.RandomHostsInCIDRv4(internal.BypassCIDRsV4, ipSweep, exclude); len(extra) > 0 {
+			pool = append(append([]string{}, pool...), extra...)
+		}
+	}
+
 	s.quicIPs = dedupeStrings(prefixEndpoint(configEndpoint(a.useIPv6), append(append([]string{}, pool...), extraEndpoints...)))
 	s.h2IPs = dedupeStrings(prefixEndpoint(h2Endpoint(a.useIPv6), append(append([]string{}, pool...), extraEndpoints...)))
 	if len(s.quicIPs) == 0 && len(s.h2IPs) == 0 {
