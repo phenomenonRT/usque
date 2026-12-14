@@ -101,6 +101,14 @@ func addBypassFlags(c *cobra.Command) {
 		"Случайное смещение точек разрыва TLS ClientHello в байтах (±) в режиме --bypass: постоянные точки разрыва сами являются признаком.")
 	c.Flags().Duration("tls-fragment-delay", 0,
 		"Пауза между сегментами TLS ClientHello в режиме --bypass (0 — без паузы).")
+	c.Flags().Bool("tls-fragment-multisplit", false,
+		"В режиме --bypass дробить TLS ClientHello не только внутри SNI, а по всей записи мелкими кусками (аналог режима multisplit из zapret). Перекрывает обычное --tls-fragment, если включено. По умолчанию выключено.")
+	c.Flags().Int("tls-fragment-multisplit-size", 2,
+		"Размер куска в байтах для --tls-fragment-multisplit.")
+	c.Flags().Int("bypass-fake-ttl", 0,
+		"В режиме --bypass перед настоящим QUIC Initial слать пакет-приманку с этим TTL/hop limit (аналог режима fake из zapret, адаптированный под QUIC): приманка не долетает до Cloudflare, но видна ТСПУ на более близких хопах. 0 — выключено (по умолчанию). Значение подбирается опытным путём (обычно 3-6 хопов до первого узла провайдера, который делает DPI); traceroute до адреса Cloudflare подскажет ориентир.")
+	c.Flags().Int("bypass-fake-ttl-size", 0,
+		"Размер пакета-приманки в байтах для --bypass-fake-ttl. 0 — такой же размер, как у настоящего первого QUIC-пакета.")
 	c.Flags().Duration("connect-timeout", 0,
 		"Таймаут одной попытки при переборе (--bypass). 0 — по умолчанию 5s.")
 	c.Flags().Int("bypass-parallel", 3,
@@ -135,7 +143,45 @@ func buildTLSFragment(cmd *cobra.Command) (*api.TLSFragmentConfig, error) {
 	if cfg.Jitter < 0 {
 		cfg.Jitter = 0
 	}
+
+	// --tls-fragment-multisplit включается отдельным флагом и перекрывает
+	// обычное дробление по SNI (Auto/Sizes): по умолчанию выключено, явно
+	// просить его нужно каждый раз.
+	multisplit, err := cmd.Flags().GetBool("tls-fragment-multisplit")
+	if err != nil {
+		return nil, err
+	}
+	if multisplit {
+		cfg.Multisplit = true
+		cfg.Auto = false
+		cfg.Sizes = nil
+		if cfg.MultisplitSize, err = cmd.Flags().GetInt("tls-fragment-multisplit-size"); err != nil {
+			return nil, err
+		}
+		if cfg.MultisplitSize < 1 {
+			cfg.MultisplitSize = 2
+		}
+	}
 	return cfg, nil
+}
+
+// buildFakeTTL читает --bypass-fake-ttl и --bypass-fake-ttl-size. ttl<=0
+// означает «выключено» — вызывающий код в этом случае просто не включает
+// опцию в комбинацию, ничего в поведении по умолчанию не меняя.
+func buildFakeTTL(cmd *cobra.Command) (ttl, size int, err error) {
+	if ttl, err = cmd.Flags().GetInt("bypass-fake-ttl"); err != nil {
+		return 0, 0, err
+	}
+	if ttl < 0 {
+		ttl = 0
+	}
+	if size, err = cmd.Flags().GetInt("bypass-fake-ttl-size"); err != nil {
+		return 0, 0, err
+	}
+	if size < 0 {
+		size = 0
+	}
+	return ttl, size, nil
 }
 
 // bypassArgs — входные данные подготовки перебора, общие для туннеля и L4-прокси.
@@ -166,6 +212,8 @@ type bypassSetup struct {
 	h2Ports     []int
 	sourcePorts []int
 	fragment    *api.TLSFragmentConfig
+	fakeTTL     int
+	fakeTTLSize int
 	timeout     time.Duration
 	parallel    int
 	statePath   string
@@ -285,6 +333,10 @@ func prepareBypass(cmd *cobra.Command, a bypassArgs) (bypassSetup, error) {
 		return s, err
 	}
 
+	if s.fakeTTL, s.fakeTTLSize, err = buildFakeTTL(cmd); err != nil {
+		return s, err
+	}
+
 	s.statePath = bypassStatePath(cmd)
 	s.remembered = readBypassState(s.statePath)
 	return s, nil
@@ -364,6 +416,8 @@ func buildTunnelPlan(cmd *cobra.Command, privKey *ecdsa.PrivateKey, peerPubKey *
 		H2Ports:      setup.h2Ports,
 		SourcePorts:  setup.sourcePorts,
 		UseHTTP2:     useHTTP2,
+		FakeTTL:      setup.fakeTTL,
+		FakeTTLSize:  setup.fakeTTLSize,
 	}
 	candidates := buildCandidates(in)
 
@@ -418,6 +472,11 @@ type candidateInput struct {
 	SourcePorts []int
 	// UseHTTP2 — пользователь явно попросил HTTP/2, тогда он идёт первым.
 	UseHTTP2 bool
+	// FakeTTL и FakeTTLSize — параметры приманки перед QUIC Initial
+	// (--bypass-fake-ttl). FakeTTL<=0 — приманка выключена (по умолчанию). Для
+	// HTTP/2-кандидатов не применяется: отдельных UDP-пакетов там нет.
+	FakeTTL     int
+	FakeTTLSize int
 }
 
 // buildCandidates собирает список комбинаций «адрес + порт + транспорт + SNI».
@@ -484,12 +543,24 @@ func buildCandidates(in candidateInput) []api.TunnelCandidate {
 			label += " " + note
 		}
 
+		fakeTTL, fakeTTLSize := 0, 0
+		if !isH2 {
+			// Приманка перед Initial — только для QUIC: у HTTP/2-кандидатов
+			// нет отдельного UDP-пакета, который можно было бы предварить.
+			fakeTTL, fakeTTLSize = in.FakeTTL, in.FakeTTLSize
+			if fakeTTL > 0 {
+				label += fmt.Sprintf(" fakettl=%d", fakeTTL)
+			}
+		}
+
 		candidates = append(candidates, api.TunnelCandidate{
-			TLSConfig: tlsCfg,
-			Endpoint:  addr,
-			UseHTTP2:  isH2,
-			Label:     label,
-			LocalPort: localPort,
+			TLSConfig:   tlsCfg,
+			Endpoint:    addr,
+			UseHTTP2:    isH2,
+			Label:       label,
+			LocalPort:   localPort,
+			FakeTTL:     fakeTTL,
+			FakeTTLSize: fakeTTLSize,
 		})
 	}
 
@@ -842,6 +913,8 @@ func buildL4Plan(cmd *cobra.Command, privKey *ecdsa.PrivateKey, peerPubKey *ecds
 		QUICIPs:      setup.quicIPs,
 		Ports:        setup.ports,
 		SourcePorts:  setup.sourcePorts,
+		FakeTTL:      setup.fakeTTL,
+		FakeTTLSize:  setup.fakeTTLSize,
 	}
 	candidates := buildCandidates(in)
 
