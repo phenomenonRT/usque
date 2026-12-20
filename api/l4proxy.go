@@ -328,7 +328,21 @@ func (p *L4Proxy) dialCandidatesSequential(ctx context.Context, candidates []Tun
 	var lastErr error
 	for range candidates {
 		cand := candidates[p.nextCandidateIdx()%uint32(len(candidates))]
-		client, err := p.tryCandidate(ctx, cand)
+
+		var client *l4HTTP3Client
+		var err error
+		// Как и в основном туннеле (establishTunnelSequential): обрыв,
+		// похожий на инъекцию RST, не значит, что путь не работает.
+		for attempt := 0; attempt <= resetRetries; attempt++ {
+			client, err = p.tryCandidate(ctx, cand)
+			if err == nil || ctx.Err() != nil || !looksLikeInjectedReset(err) {
+				break
+			}
+			if sleepErr := sleepCtx(ctx, 300*time.Millisecond); sleepErr != nil {
+				break
+			}
+		}
+
 		if err == nil {
 			return client, nil
 		}
@@ -387,7 +401,17 @@ func (p *L4Proxy) dialCandidatesParallel(ctx context.Context, candidates []Tunne
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
 		cancelAttempts = append(cancelAttempts, cancelAttempt)
 		go func() {
-			client, err := p.tryCandidate(attemptCtx, cand)
+			var client *l4HTTP3Client
+			var err error
+			for attempt := 0; attempt <= resetRetries; attempt++ {
+				client, err = p.tryCandidate(attemptCtx, cand)
+				if err == nil || attemptCtx.Err() != nil || !looksLikeInjectedReset(err) {
+					break
+				}
+				if sleepErr := sleepCtx(attemptCtx, 300*time.Millisecond); sleepErr != nil {
+					break
+				}
+			}
 			results <- l4Attempt{client: client, err: err}
 		}()
 	}
