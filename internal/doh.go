@@ -137,3 +137,31 @@ func NewDoHBypassDialContext(host string) func(ctx context.Context, network, add
 		return dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
 	}
 }
+
+// NewAutoDoHFallbackDialContext возвращает DialContext, который для host
+// сперва пробует обычное подключение (системный DNS — быстрее и ничего не
+// меняет, если сеть не блокирует), и только при ошибке соединения
+// (DNS-подмена ТСПУ обычно выглядит не как сбой резолва, а как
+// недоступный/сброшенный адрес на этапе TCP/TLS — то есть именно так, как
+// это здесь ловится) один раз повторяет попытку через DoH. Это и есть
+// --bypass-doh по умолчанию, без необходимости знать о существовании флага:
+// флаг остаётся как явное принудительное включение (сразу через DoH, без
+// первой — заведомо бесполезной в такой сети — попытки).
+func NewAutoDoHFallbackDialContext(host string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	bypass := NewDoHBypassDialContext(host)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		reqHost, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			reqHost = addr
+		}
+		if reqHost != host {
+			return dialer.DialContext(ctx, network, addr)
+		}
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err == nil {
+			return conn, nil
+		}
+		return bypass(ctx, network, addr)
+	}
+}

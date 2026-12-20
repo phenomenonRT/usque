@@ -15,14 +15,35 @@ import (
 )
 
 // apiHTTPClient используется для всех запросов к internal.ApiUrl
-// (регистрация и управление аккаунтом). По умолчанию — обычный
-// http.DefaultClient; EnableAPIDoHBypass переключает его на резолв имени
-// api.cloudflareclient.com через DoH (--bypass-doh), см. internal/doh.go.
-var apiHTTPClient = http.DefaultClient
+// (регистрация и управление аккаунтом).
+//
+// По умолчанию (без всяких флагов) он уже пробует обойти блокировку DNS:
+// сначала обычное подключение по системному DNS, а если оно не удалось —
+// один раз через DoH (NewAutoDoHFallbackDialContext). Так работает "из
+// коробки", даже если пользователь не знает о существовании --bypass-doh.
+//
+// EnableAPIDoHBypass — явное принудительное включение: сразу через DoH, без
+// первой попытки через системный DNS (--bypass-doh). Полезно, когда уже
+// заранее известно, что обычный DNS для этого имени не работает — экономит
+// время на заведомо бесполезную первую попытку.
+var apiHTTPClient = newAutoFallbackAPIClient()
+
+func newAutoFallbackAPIClient() *http.Client {
+	apiURL, err := url.Parse(internal.ApiUrl)
+	if err != nil {
+		return http.DefaultClient
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: internal.NewAutoDoHFallbackDialContext(apiURL.Hostname()),
+		},
+	}
+}
 
 // EnableAPIDoHBypass включает резолв имени api.cloudflareclient.com через
 // DoH вместо системного DNS для всех последующих вызовов Register,
-// EnrollKey, GetAccount и остальных функций этого файла.
+// EnrollKey, GetAccount и остальных функций этого файла — без предварительной
+// попытки через системный DNS (в отличие от поведения по умолчанию, см. выше).
 //
 // Зачем: сам MASQUE-туннель адреса по имени не резолвит (см.
 // internal/bypass.go), а вот регистрация устройства и управление аккаунтом —
