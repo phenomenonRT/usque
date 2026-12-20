@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -345,12 +346,47 @@ func establishTunnel(ctx context.Context, cfg MaintainTunnelConfig, cands []Tunn
 	return establishTunnelSequential(ctx, cfg, cands, start)
 }
 
+// resetRetries — сколько раз подряд пробовать один и тот же кандидат, если
+// попытка оборвалась похоже на инъекцию RST, прежде чем переходить к
+// следующему. ТСПУ (и аналогичные DPI) иногда рвут конкретную попытку
+// поддельным RST, сам путь при этом остаётся рабочим: повтор того же
+// кандидата дешевле, чем ждать полного цикла по всем остальным.
+const resetRetries = 2
+
+// looksLikeInjectedReset отличает обрыв, похожий на инъекцию RST/отказ от
+// соединения на лету, от обычного таймаута или честного отказа сервера.
+// Платформонезависимо смотрим на текст ошибки, а не на syscall.Errno —
+// сообщение об ECONNRESET/ECONNREFUSED одинаково на всех платформах, где
+// работает usque.
+func looksLikeInjectedReset(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "reset by peer")
+}
+
 // establishTunnelSequential tries one candidate at a time.
 func establishTunnelSequential(ctx context.Context, cfg MaintainTunnelConfig, cands []TunnelCandidate, start int) (*tunnelSession, int, error) {
 	var lastErr error
 	for i := 0; i < len(cands); i++ {
 		idx := (start + i) % len(cands)
-		sess, err := tryCandidate(ctx, nil, cfg, cands[idx])
+
+		var sess *tunnelSession
+		var err error
+		for attempt := 0; attempt <= resetRetries; attempt++ {
+			sess, err = tryCandidate(ctx, nil, cfg, cands[idx])
+			if err == nil || ctx.Err() != nil || !looksLikeInjectedReset(err) {
+				break
+			}
+			log.Printf("Candidate %s looked reset in transit, retrying it (%d/%d)...", cands[idx].Label, attempt+1, resetRetries)
+			if sleepErr := sleepCtx(ctx, 300*time.Millisecond); sleepErr != nil {
+				break
+			}
+		}
+
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -398,7 +434,18 @@ func establishTunnelParallel(ctx context.Context, cfg MaintainTunnelConfig, cand
 		dialCtx, cancelAttempt := context.WithCancel(ctx)
 		cancelAttempts = append(cancelAttempts, cancelAttempt)
 		go func() {
-			sess, err := tryCandidate(ctx, dialCtx, cfg, cand)
+			var sess *tunnelSession
+			var err error
+			for attempt := 0; attempt <= resetRetries; attempt++ {
+				sess, err = tryCandidate(ctx, dialCtx, cfg, cand)
+				if err == nil || dialCtx.Err() != nil || !looksLikeInjectedReset(err) {
+					break
+				}
+				log.Printf("Candidate %s looked reset in transit, retrying it (%d/%d)...", cand.Label, attempt+1, resetRetries)
+				if sleepErr := sleepCtx(dialCtx, 300*time.Millisecond); sleepErr != nil {
+					break
+				}
+			}
 			results <- tunnelAttempt{idx: idx, session: sess, err: err}
 		}()
 	}
