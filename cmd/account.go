@@ -32,6 +32,8 @@ var accountInfoCmd = &cobra.Command{
 			log.Fatalln("Config not loaded. Please register first.")
 		}
 
+		enableDoHBypassIfRequested(cmd)
+
 		account, err := api.GetAccount(config.AppConfig.ID, config.AppConfig.AccessToken)
 		if err != nil {
 			log.Fatalf("Failed to get account: %v\n", err)
@@ -101,6 +103,8 @@ var accountDevicesCmd = &cobra.Command{
 			log.Fatalln("Config not loaded. Please register first.")
 		}
 
+		enableDoHBypassIfRequested(cmd)
+
 		devices, err := api.GetDevices(config.AppConfig.ID, config.AppConfig.AccessToken)
 		if err != nil {
 			log.Fatalf("Failed to get devices: %v\n", err)
@@ -167,6 +171,8 @@ var accountSetCmd = &cobra.Command{
 
 		licenceKey := args[0]
 
+		enableDoHBypassIfRequested(cmd)
+
 		err := api.UpdateLicenceKey(config.AppConfig.ID, config.AppConfig.AccessToken, licenceKey)
 		if err != nil {
 			log.Fatalf("Failed to set licence key: %v\n", err)
@@ -186,6 +192,8 @@ var accountResetCmd = &cobra.Command{
 			log.Fatalln("Config not loaded. Please register first.")
 		}
 
+		enableDoHBypassIfRequested(cmd)
+
 		err := api.DeleteLicenceKey(config.AppConfig.ID, config.AppConfig.AccessToken)
 		if err != nil {
 			log.Fatalf("Failed to reset licence key: %v\n", err)
@@ -195,7 +203,23 @@ var accountResetCmd = &cobra.Command{
 	},
 }
 
+// enableDoHBypassIfRequested включает резолв api.cloudflareclient.com через
+// DoH (--bypass-doh), если флаг передан этой подкоманде account.
+func enableDoHBypassIfRequested(cmd *cobra.Command) {
+	bypassDoH, err := cmd.Flags().GetBool("bypass-doh")
+	if err != nil {
+		return
+	}
+	if bypassDoH {
+		log.Printf("Resolving api.cloudflareclient.com via DoH instead of system DNS")
+		api.EnableAPIDoHBypass()
+	}
+}
+
 func init() {
+	accountCmd.PersistentFlags().Bool("bypass-doh", false,
+		"Resolve api.cloudflareclient.com via DNS-over-HTTPS (Cloudflare/Google/Quad9) instead of "+
+			"system DNS, in case it's blocked/poisoned by DPI. Does not affect the MASQUE tunnel itself.")
 	accountCmd.AddCommand(accountInfoCmd)
 	accountCmd.AddCommand(accountSetCmd)
 	accountCmd.AddCommand(accountResetCmd)

@@ -67,6 +67,15 @@ var registerCmd = &cobra.Command{
 			log.Fatalf("Failed to get accept-tos flag: %v", err)
 		}
 
+		bypassDoH, err := cmd.Flags().GetBool("bypass-doh")
+		if err != nil {
+			log.Fatalf("Failed to get bypass-doh flag: %v", err)
+		}
+		if bypassDoH {
+			log.Printf("Resolving api.cloudflareclient.com via DoH instead of system DNS")
+			api.EnableAPIDoHBypass()
+		}
+
 		accountData, err := api.Register(model, locale, jwt, acceptTos)
 		if err != nil {
 			log.Fatalf("Failed to register: %v", err)
@@ -116,5 +125,8 @@ func init() {
 	registerCmd.Flags().StringP("name", "n", "", "device name")
 	registerCmd.Flags().String("jwt", "", "team token")
 	registerCmd.Flags().BoolP("accept-tos", "a", false, "accept Cloudflare TOS (not interactive setup)")
+	registerCmd.Flags().Bool("bypass-doh", false,
+		"Resolve api.cloudflareclient.com via DNS-over-HTTPS (Cloudflare/Google/Quad9) instead of "+
+			"system DNS, in case it's blocked/poisoned by DPI. Does not affect the MASQUE tunnel itself.")
 	rootCmd.AddCommand(registerCmd)
 }

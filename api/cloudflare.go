@@ -7,11 +7,40 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/Diniboy1123/usque/internal"
 	"github.com/Diniboy1123/usque/models"
 )
+
+// apiHTTPClient используется для всех запросов к internal.ApiUrl
+// (регистрация и управление аккаунтом). По умолчанию — обычный
+// http.DefaultClient; EnableAPIDoHBypass переключает его на резолв имени
+// api.cloudflareclient.com через DoH (--bypass-doh), см. internal/doh.go.
+var apiHTTPClient = http.DefaultClient
+
+// EnableAPIDoHBypass включает резолв имени api.cloudflareclient.com через
+// DoH вместо системного DNS для всех последующих вызовов Register,
+// EnrollKey, GetAccount и остальных функций этого файла.
+//
+// Зачем: сам MASQUE-туннель адреса по имени не резолвит (см.
+// internal/bypass.go), а вот регистрация устройства и управление аккаунтом —
+// обычные HTTPS-запросы по доменному имени, и это отдельная точка, которую
+// ТСПУ может прибить подменой/дропом DNS-ответа, даже если сам туннель уже
+// проходит. Не меняет ничего на сервере: тот же API, тот же сертификат,
+// только иначе узнаётся IP для подключения.
+func EnableAPIDoHBypass() {
+	apiURL, err := url.Parse(internal.ApiUrl)
+	if err != nil {
+		return
+	}
+	apiHTTPClient = &http.Client{
+		Transport: &http.Transport{
+			DialContext: internal.NewDoHBypassDialContext(apiURL.Hostname()),
+		},
+	}
+}
 
 // Register creates a new user account by registering a WireGuard public key and generating a random Android-like device identifier.
 // The WireGuard private key isn't stored anywhere, therefore it won't be usable. It's sole purpose is to mimic the Android app's registration process.
@@ -86,7 +115,7 @@ func Register(model, locale, jwt string, acceptTos bool) (*models.AccountData, e
 		req.Header.Set("CF-Access-Jwt-Assertion", jwt)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -159,7 +188,7 @@ func EnrollKey(deviceId string, deviceToken string, pubKey []byte, deviceName st
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -209,7 +238,7 @@ func GetAccount(deviceId string, deviceToken string) (*models.Account, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
@@ -269,7 +298,7 @@ func UpdateLicenceKey(deviceId string, deviceToken string, licenceKey string) er
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request: %v", err)
 	}
@@ -309,7 +338,7 @@ func DeleteLicenceKey(deviceId string, deviceToken string) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request: %v", err)
 	}
@@ -349,7 +378,7 @@ func GetDevices(deviceId string, deviceToken string) (*models.Devices, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+deviceToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
