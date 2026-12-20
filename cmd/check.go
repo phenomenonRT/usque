@@ -6,11 +6,14 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	connectip "github.com/Diniboy1123/connect-ip-go"
 	"github.com/Diniboy1123/usque/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/internal"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/spf13/cobra"
 )
 
@@ -296,6 +299,31 @@ func checkVerdict(outcomes []checkOutcome) []string {
 
 // checkCandidate выполняет одну попытку подключения к MASQUE и возвращает
 // пустую строку при успехе либо причину отказа.
+// looksLikeInjectedResetErr — тот же эвристический признак обрыва,
+// похожего на инъекцию RST, что и в api/tunnel.go (establishTunnelSequential):
+// текст ошибки, а не syscall.Errno, чтобы не зависеть от платформы.
+func looksLikeInjectedResetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "reset by peer")
+}
+
+// sleepCtxCheck ждёт d или возвращает ошибку контекста, если он завершился раньше.
+func sleepCtxCheck(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func checkCandidate(ctx context.Context, cand api.TunnelCandidate, keepalivePeriod time.Duration, initialPacketSize, packetSizeJitter uint16, fragment *api.TLSFragmentConfig, timeout time.Duration) string {
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -321,16 +349,34 @@ func checkCandidate(ctx context.Context, cand api.TunnelCandidate, keepalivePeri
 		opts = append(opts, api.WithFakeQUICInitial(cand.FakeTTL, fakeSize))
 	}
 
-	udpConn, tr, ipConn, rsp, err := api.ConnectTunnel(
-		attemptCtx,
-		cand.TLSConfig,
-		internal.DefaultQuicConfig(keepalivePeriod, size),
-		internal.ConnectURI,
-		cand.Endpoint,
-		cand.UseHTTP2,
-		fragment,
-		opts...,
-	)
+	var udpConn *net.UDPConn
+	var tr *http3.Transport
+	var ipConn *connectip.Conn
+	var rsp *http.Response
+	var err error
+
+	// Как и в основном туннеле (api/tunnel.go): обрыв, похожий на инъекцию
+	// RST, не значит, что путь не работает — пробуем ту же комбинацию ещё раз
+	// прежде чем помечать кандидата неудачным, иначе check может ошибочно
+	// списать рабочий адрес/SNI из-за одной сорванной попытки.
+	for attempt := 0; attempt <= 2; attempt++ {
+		udpConn, tr, ipConn, rsp, err = api.ConnectTunnel(
+			attemptCtx,
+			cand.TLSConfig,
+			internal.DefaultQuicConfig(keepalivePeriod, size),
+			internal.ConnectURI,
+			cand.Endpoint,
+			cand.UseHTTP2,
+			fragment,
+			opts...,
+		)
+		if err == nil || attemptCtx.Err() != nil || !looksLikeInjectedResetErr(err) {
+			break
+		}
+		if sleepErr := sleepCtxCheck(attemptCtx, 300*time.Millisecond); sleepErr != nil {
+			break
+		}
+	}
 
 	var reason string
 	switch {
