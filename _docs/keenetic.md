@@ -137,4 +137,4 @@ opkg remove usque
 
 Пакет не удаляет `/opt/etc/usque` (там лежат `config.json` и `usque.conf` и могут быть ваши правки) — удалите папку вручную, если она больше не нужна.
 
-Сборка пакетов — `scripts/build-keenetic.sh`, workflow на GitHub — "Build Keenetic ipk" (запускается вручную или автоматически вместе с релизом).
+Сборка пакетов — `scripts/build-keenetic.sh`, запускается вручную локально (CI-сборка .ipk убрана).

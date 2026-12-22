@@ -59,24 +59,3 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # Пакеты для роутеров добавляются в тот же релиз, что и бинарники всех ОС.
-  openwrt:
-    name: OpenWrt ipk
-    needs: release
-    permissions:
-      contents: write
-    uses: ./.github/workflows/build-ipk.yml
-    with:
-      version: ${{ needs.release.outputs.tag }}
-      release: true
-
-  keenetic:
-    name: Keenetic ipk
-    needs: release
-    permissions:
-      contents: write
-    uses: ./.github/workflows/build-keenetic.yml
-    with:
-      version: ${{ needs.release.outputs.tag }}
-      release: true
