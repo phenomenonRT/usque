@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"crypto/ecdsa"
 	"crypto/tls"
 	"fmt"
@@ -83,6 +84,8 @@ func addBypassFlags(c *cobra.Command) {
 		"Свои адреса сервера Cloudflare для перебора (можно несколько раз). Работает вместе с --bypass.")
 	c.Flags().StringArray("bypass-sni", nil,
 		"Свои SNI для перебора в режиме --bypass (можно несколько раз). Полностью заменяет встроенный список имён — пригодится, когда провайдер блокирует домены Cloudflare по SNI. Подходит любое незаблокированное имя.")
+	c.Flags().String("bypass-sni-file", "",
+		"Файл со своими SNI для перебора, по одному на строку (можно вместе с --bypass-sni). Пустые строки и строки с # игнорируются; текст после имени через пробел (например, комментарий через ' — ') отбрасывается. Так же полностью заменяет встроенный список имён.")
 	c.Flags().String("tls-curve", "auto",
 		"Профиль кривых TLS в режиме --bypass: auto (дефолты Go, ClientHello ~1.7 КБ с пост-квантовой долей), p256 (ClientHello ~300 Б, сервер не просит повторное рукопожатие), x25519. Противоположный профиль всё равно проверяется отдельными комбинациями.")
 	c.Flags().Bool("bypass-no-sni", true,
@@ -249,6 +252,18 @@ func prepareBypass(cmd *cobra.Command, a bypassArgs) (bypassSetup, error) {
 	extraSNIs, err := cmd.Flags().GetStringArray("bypass-sni")
 	if err != nil {
 		return s, err
+	}
+
+	sniFile, err := cmd.Flags().GetString("bypass-sni-file")
+	if err != nil {
+		return s, err
+	}
+	if sniFile != "" {
+		fromFile, err := loadSNIListFile(sniFile)
+		if err != nil {
+			return s, fmt.Errorf("--bypass-sni-file: %w", err)
+		}
+		extraSNIs = append(extraSNIs, fromFile...)
 	}
 
 	s.snis = bypassSNIs(a.sni, a.sniChanged, extraSNIs, internal.BypassSNIs)
@@ -777,6 +792,47 @@ func preferHTTP2(in []api.TunnelCandidate) []api.TunnelCandidate {
 		}
 	}
 	return out
+}
+
+// loadSNIListFile читает список SNI из файла, по одному имени на строку.
+// Пустые строки и строки, начинающиеся с '#' (после обрезки пробелов),
+// пропускаются целиком. Из остальных строк берётся только первое слово —
+// то есть можно оставлять после имени пояснение через пробел или " — ",
+// как в этом же формате ведутся комментарии по всему файлу:
+//
+//	speed.cloudflare.com            — дефолтный SNI в usque-app
+//	# consumer-masque-proxy.cloudflareclient.com (L4, чужой SNI не принимает)
+//
+// Явной проверки на "похоже на домен" не делает: TLS всё равно откажет на
+// заведомо некорректном имени, а любое валидное имя тут уместно (см.
+// bypassSNIs) — нет смысла дублировать эту проверку.
+func loadSNIListFile(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var names []string
+	scanner := bufio.NewScanner(f)
+	// Некоторые такие списки — тысячи строк; дефолтный лимit bufio.Scanner
+	// (64 КиБ на строку) с запасом хватает для одной строки с доменом и
+	// комментарием, но увеличим его на случай непривычно длинных строк.
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		name := strings.Fields(line)[0]
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // bypassSNIs возвращает список SNI для перебора.

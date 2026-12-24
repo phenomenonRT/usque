@@ -1,0 +1,479 @@
+###############################################################################
+#  SNI-кандидаты для usque / Cloudflare WARP MASQUE (режим --bypass)
+#  Дата сбора: 2026-12-24
+#
+#  Проверка: DNS A-записи сверялись с сетями Cloudflare (cloudflare.com/ips-v4).
+#  Источники: usque (api/masque.go, internal/consts.go, README), ntc.party,
+#             velivpn.com/tools/ip-list/cloudflare (список 76 доменов CF, 2026-12-01)
+#
+#  КАК ЭТО РАБОТАЕТ
+#  usque в MASQUE-туннелях не проверяет имя в сертификате: InsecureSkipVerify=true,
+#  а VerifyPeerCertificate сверяет публичный ключ листового сертификата с
+#  endpoint_pub_key из config.json (пиннинг на стороне клиента). Сервер в
+#  туннельных режимах SNI не валидирует -> технически подходит ЛЮБОЕ валидное
+#  доменное имя, не обязательно из зоны Cloudflare и не обязательно резолвящееся.
+#  Исключение: L4-режимы (consumer-masque-proxy... / zt-masque-proxy...) —
+#  бэкенд проверяет SNI, подмена там не работает.
+#
+#  ОБОЗНАЧЕНИЯ
+#  [CF-own]  домен самой Cloudflare
+#  [CF]      сторонний домен, A-записи в сетях Cloudflare (проверено DNS 2026-12-24)
+#  [neutral] не на Cloudflare; как SNI работает, т.к. сервер SNI не смотрит
+#  [?]       доступность из РФ не проверялась, может быть ограничена
+#  [!]       в РФ заблокирован/не рекомендуется (оставлено для справки)
+#
+#  ЧТО УЧИТЫВАТЬ ПРИ ВЫБОРЕ
+#  - SNI не должен быть заблокирован/замедлен у вашего провайдера;
+#  - в режиме белых списков — брать домен из белого списка;
+#  - для консистентности "CF IP + CF SNI" — брать [CF], особенно .ru за CF;
+#  - популярные мировые SNI (google.com, googleapis.com) могут проверяться/резаться;
+#  - не брать IP-литералы (RFC 6066) и ECH-домены CF (в РФ ECH заблокирован);
+#  - синтаксис: валидный hostname (a-z, 0-9, '-', '.', <=253 символов,
+#    lower-case; IDN -> punycode).
+#
+#  ВАЖНО ПРО 2026 ГОД
+#  Смена SNI помогает только там, где фильтрация идёт по SNI. По наблюдениям
+#  2026 г. (net4people #662, отчёты Cloudflare, russia-whitelist) в РФ
+#  ограничения Cloudflare всё чаще идут по IP-префиксу/объёму соединения
+#  (~16 КБ), а белые списки проверяют IP; подсети Cloudflare в них почти
+#  отсутствуют. Тогда смена SNI не поможет — нужен другой транспорт/порт/схема.
+###############################################################################
+
+
+###############################################################################
+# 1. ДОМЕНЫ CLOUDFLARE  [CF-own]
+###############################################################################
+
+# --- 1.1 Сервисы Cloudflare (A-записи проверены 2026-12-24) ------------------
+speed.cloudflare.com            — дефолтный SNI в usque-app
+cloudflare.com
+www.cloudflare.com
+cloudflare-dns.com
+one.one.one.one                 — резолвится в 1.1.1.1/1.0.0.1
+dash.cloudflare.com
+api.cloudflare.com
+blog.cloudflare.com
+developers.cloudflare.com
+community.cloudflare.com
+support.cloudflare.com
+cdnjs.cloudflare.com
+cloudflareinsights.com
+cloudflareworkers.com
+cloudflareaccess.com
+cloudflarewarp.com
+isbgpsafeyet.com
+cloudflare.tv
+cloudflare.dev
+cloudflare.app
+cloudflare.net
+workers.dev
+pages.dev
+trycloudflare.com
+r2.dev
+imagedelivery.net
+videodelivery.net
+cloudflarestream.com
+cloudflarestorage.com
+cloudflare-quic.com
+cloudflareresearch.com
+
+# --- 1.2 cloudflareclient.com (WARP / MASQUE) --------------------------------
+consumer-masque.cloudflareclient.com   — ConnectSNI, дефолт usque
+zt-masque.cloudflareclient.com         — ZeroTierSNI, рекомендует автор usque
+engage.cloudflareclient.com            — WARP endpoint, резолвится в 162.159.192.1
+api.cloudflareclient.com
+zero-trust-client.cloudflareclient.com
+# L4-режимы (чужой SNI не принимают, для bypass не подходят):
+# consumer-masque-proxy.cloudflareclient.com
+# zt-masque-proxy.cloudflareclient.com   — ZeroTrust L4 (см. issue #126)
+
+# --- 1.3 Прочие домены Cloudflare --------------------------------------------
+# Полный список из 76 доменов CF (velivpn, 2026-12-01); часть может не
+# резолвиться — для SNI это не важно. Малые/инфраструктурные включены.
+argotunnel.com
+browser.run
+cf-china.info
+cf-ipfs.com
+cf-ns.com
+cf-ns.net
+cf-ns.site
+cf-ns.tech
+cfargotunnel.com
+cfdata.org
+cfl.re
+cftest5.cn
+cftest6.cn
+cftest7.com
+cftest8.com
+cloudflare-cn.com
+cloudflare-gateway.com
+cloudflare-ipfs.com
+cloudflare-terms-of-service-abuse.com
+cloudflare.pay
+cloudflareclient.com
+cloudflareanycast.net
+cloudflareapps.com
+cloudflarebolt.com
+cloudflarebrowser.com
+cloudflarechallenge.com
+cloudflarechina.cn
+cloudflarecn.net
+cloudflarecp.com
+cloudflareglobal.net
+cloudflareinsights-cn.com
+cloudflareok.com
+cloudflarepartners.com
+cloudflareperf.com
+cloudflareportal.com
+cloudflarepreview.com
+cloudflareprod.com
+cloudflareregistrar.com
+cloudflareresolve.com
+cloudflaressl.com
+cloudflarestaging.com
+cloudflarestatus.com
+cloudflarestoragegw.com
+cloudflaresupport.com
+cloudflaretest.com
+every1dns.net
+foundationdns.com
+foundationdns.net
+foundationdns.org
+one.one.one
+pacloudflare.com
+warp.plus
+# [!] ECH/ESNI-домены Cloudflare — в РФ не рекомендуется:
+# cloudflare-ech.com
+# encryptedsni.com
+# cloudflare-esni.com
+
+
+###############################################################################
+# 2. СТОРОННИЕ САЙТЫ ЗА CLOUDFLARE  [CF]
+#    A-записи в сетях Cloudflare, проверено DNS 2026-12-24.
+#    Доступность из РФ не проверялась — проверяйте у себя (см. [?]).
+###############################################################################
+
+# --- 2.1 Крупные/обычные сайты ------------------------------------------------
+medium.com
+udemy.com
+upwork.com
+canva.com
+patreon.com                    [?]
+kickstarter.com                [?]
+gitlab.com
+npmjs.com
+nodejs.org
+w3.org
+ietf.org
+perplexity.ai                  [?]
+economist.com                  [?]
+techcrunch.com                 [?]
+gizmodo.com                    [?]
+substack.com                   [?]
+quora.com                      [?]
+sourceforge.net                [?]
+skillshare.com                 [?]
+brilliant.org                  [?]
+quizlet.com
+researchgate.net
+acm.org
+wiley.com
+tandfonline.com
+cambridge.org
+deepl.com
+reverso.net
+investing.com
+coingecko.com
+kraken.com
+bitget.com                     [?]
+crypto.com
+metamask.io
+ledger.com
+trezor.io
+etherscan.io
+bscscan.com
+opensea.io
+hubspot.com
+wise.com
+revolut.com
+payoneer.com
+namecheap.com
+vimeo.com
+pexels.com
+pixabay.com
+artstation.com
+indiegogo.com
+doordash.com
+deliveroo.com
+
+# --- 2.2 Малые сайты и инфраструктуры, найденные при скане --------------------
+awmi.net                       — мелкий сайт (104.26.x / 172.67.x)
+tf.org                         — мелкий сайт/фонд (188.114.96.1 / 188.114.97.1)
+proxy-seller.com               — мелкий сервис (104.20.x / 172.66.x)
+fcsm.ru                        — российский гос-домен за Cloudflare
+4pda.to                        — популярный RU-форум за Cloudflare
+philips.ru                     — российский домен Philips за Cloudflare
+
+# --- 2.3 [!] За Cloudflare, но в РФ заблокированы/не рекомендуются -----------
+# Не использовать для bypass:
+# discord.com
+# openai.com
+# x.com
+# twitter.com
+# meduza.io
+# novayagazeta.eu
+
+
+###############################################################################
+# 3. НЕЙТРАЛЬНЫЕ ВНЕ CLOUDFLARE  [neutral]
+#    Работают как SNI, потому что сервер SNI не проверяет (как microsoft/apple/bing).
+#    Минус: SNI не совпадает с CDN (подключение всё равно идёт на CF-IP).
+###############################################################################
+
+# --- 3.1 Зарубежные (проверены DNS 2026-12-24, не в сетях CF) -----------------
+# Классические "нейтральные" из вашего списка:
+microsoft.com
+www.microsoft.com
+apple.com
+www.apple.com
+bing.com
+www.bing.com
+# Крупный техсектор:
+amazon.com
+adobe.com
+intel.com
+nvidia.com
+samsung.com
+sony.com
+ibm.com
+oracle.com
+cisco.com
+dell.com
+hp.com
+lenovo.com
+mi.com
+huawei.com
+nokia.com
+ericsson.com
+siemens.com
+bosch.com
+# Фонды/инфраструктура интернета:
+mozilla.org
+wikipedia.org
+wikimedia.org
+iana.org
+icann.org
+ripe.net
+arin.net
+gnu.org
+apache.org
+kernel.org
+debian.org
+ubuntu.com
+archlinux.org
+python.org
+pypi.org
+rust-lang.org
+golang.org
+docker.com
+github.com
+stackoverflow.com              — NS на Cloudflare, но A не в сетях CF
+stackexchange.com              — NS на Cloudflare, но A не в сетях CF
+archive.org                    — NS на Cloudflare, но A не в сетях CF
+# Прочие популярные:
+wordpress.com
+automattic.com
+zoom.us
+slack.com
+dropbox.com
+spotify.com
+proton.me
+duckduckgo.com
+figma.com
+grammarly.com
+duolingo.com
+coursera.org
+khanacademy.org
+imdb.com
+soundcloud.com
+bandcamp.com
+roblox.com
+twitch.tv
+change.org
+shopify.com
+
+# --- 3.2 Российские домены (не на Cloudflare; A-записи проверены 2026-12-24) ---
+# Гос/финансы:
+gosuslugi.ru
+nalog.gov.ru
+cbr.ru
+sberbank.ru
+tbank.ru
+vtb.ru
+alfabank.ru
+raiffeisen.ru
+psbank.ru
+mkb.ru
+sovcombank.ru
+gazprombank.ru
+sberbank.com
+sber.ru
+tinkoff.ru
+domclick.ru
+domrf.ru
+mos.ru
+mosreg.ru
+emias.info
+cikrf.ru
+duma.gov.ru
+kremlin.ru
+mil.ru
+mvd.ru
+fsb.ru
+fssp.gov.ru
+rosreestr.ru
+sfr.gov.ru
+rkn.gov.ru
+zakupki.gov.ru
+zachestnyibiznes.ru
+rusprofile.ru
+list-org.com
+# Связь/IT/облака:
+mts.ru
+megafon.ru
+beeline.ru
+t2.ru
+yandex.ru
+yandex.com
+ya.ru
+yandex.net
+yastatic.net
+cloud.yandex.ru
+yandex.cloud
+mail.ru
+vk.com
+ok.ru
+vk.me
+userapi.com
+mycdn.me
+okcdn.ru
+max.ru
+sferum.ru
+mcs.mail.ru
+sbercloud.ru
+selectel.ru
+timeweb.com
+beget.com
+reg.ru
+ruvds.com
+ihc.ru
+firstvds.ru
+aeza.ru
+habr.com
+cnews.ru
+ixbt.com
+3dnews.ru
+stepik.org
+skillbox.ru
+geekbrains.ru
+netology.ru
+open.ru
+alfa.ru
+# Маркет/сервисы:
+ozon.ru
+wildberries.ru
+avito.ru
+2gis.ru
+dns-shop.ru
+mvideo.ru
+citilink.ru
+kuper.ru
+vseinstrumenti.ru
+onlinetrade.ru
+regard.ru
+petrovich.ru
+vseinet.ru
+eldorado.ru
+technopoint.ru
+sbermegamarket.ru
+aliexpress.ru
+joom.ru
+lamoda.ru
+goldapple.ru
+lenta.com
+utkonos.ru
+perekrestok.ru
+magnit.ru
+pyaterochka.ru
+fixprice.ru
+detmir.ru
+sportmaster.ru
+sbermarket.ru
+samokat.ru
+sports.ru
+championat.com
+auto.ru
+banki.ru
+sravni.ru
+bankiros.ru
+youla.ru
+drom.ru
+afisha.ru
+kassir.ru
+tutu.ru
+aviasales.ru
+onetwotrip.com
+s7.ru
+utair.ru
+aeroflot.ru
+rzd.ru
+cdek.ru
+boxberry.ru
+russianpost.ru
+dellin.ru
+# Медиа:
+rbc.ru
+lenta.ru
+kinopoisk.ru
+rutube.ru
+dzen.ru
+kp.ru
+rg.ru
+iz.ru
+tass.ru
+ria.ru
+interfax.ru
+vedomosti.ru
+kommersant.ru
+forbes.ru
+gazeta.ru
+1tv.ru
+ntv.ru
+matchtv.ru
+rt.ru
+vesti.ru
+ren.tv
+russia.tv
+vgtrk.ru
+m24.ru
+smotrim.ru
+
+
+###############################################################################
+# 4. КАК ИСКАТЬ ЕЩЁ И ПРОВЕРЯТЬ
+###############################################################################
+# 1) Проверить, что домен реально за Cloudflare:
+#    nslookup -type=NS example.com         -> *.ns.cloudflare.com
+#    nslookup example.com                  -> A/AAAA в сетях CF (cloudflare.com/ips-v4)
+#    curl -sI https://example.com          -> server: cloudflare, cf-ray: ...
+# 2) Проверить SNI в usque:
+#    usque socks -s <sni> --local-dns
+#    curl -x socks5h://127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace
+# 3) Другие порты MASQUE: 500, 4500, 1701, 4443, 8443, 8095 (и 443).
+# 4) Если ТСПУ режет по IP-префиксу/объёму, а не по SNI — смена SNI не поможет.
+#    В режиме белых списков обычно проверяется и IP, а подсети Cloudflare
+#    в белых списках РФ почти не встречаются.
+# 5) Режим L4 (consumer-masque-proxy...) чужой SNI не принимает — только
+#    consumer-masque-proxy.cloudflareclient.com / zt-masque-proxy... для ZT.
+###############################################################################
