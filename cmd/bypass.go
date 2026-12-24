@@ -811,11 +811,13 @@ func loadSNIListFile(path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() {
+		_ = f.Close()
+	}()
 
 	var names []string
 	scanner := bufio.NewScanner(f)
-	// Некоторые такие списки — тысячи строк; дефолтный лимit bufio.Scanner
+	// Некоторые такие списки — тысячи строк; дефолтный лимит bufio.Scanner
 	// (64 КиБ на строку) с запасом хватает для одной строки с доменом и
 	// комментарием, но увеличим его на случай непривычно длинных строк.
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
