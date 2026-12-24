@@ -354,7 +354,7 @@ return network.registerProtocol('usque', {
 		o.optional = true;
 
 		o = s.taboption('general', form.Value, 'sni', _('SNI (имя в TLS-рукопожатии)'),
-			_('Пусто — usque в режиме обхода сам перебирает имена: сначала вне Cloudflare, затем имена Cloudflare. Если задать своё, перебор SNI отключается и используется только оно.'));
+			_('Пусто — usque в режиме обхода сам перебирает имена: сначала вне Cloudflare, затем имена Cloudflare. Если задать своё, перебор SNI отключается и используется только оно. Список ниже — подсказки, можно ввести и своё имя; полный справочный список см. в _docs/bypass-sni-candidates.txt.'));
 		o.value('www.microsoft.com', 'www.microsoft.com — вне Cloudflare, обход начинает с таких имён');
 		o.value('www.apple.com', 'www.apple.com — вне Cloudflare');
 		o.value('www.bing.com', 'www.bing.com — вне Cloudflare');
@@ -362,6 +362,23 @@ return network.registerProtocol('usque', {
 		o.value('zt-masque.cloudflareclient.com', 'zt-masque.cloudflareclient.com — рекомендует автор usque');
 		o.value('www.cloudflare.com', 'www.cloudflare.com — обычный сайт');
 		o.value('one.one.one.one', 'one.one.one.one — обычный сайт');
+		// Ещё несколько нейтральных имён вне Cloudflare — сервер MASQUE SNI не
+		// проверяет (привязка идёт к публичному ключу эндпоинта), поэтому любое
+		// незаблокированное имя подходит. Полный список с категориями и
+		// пометками о проверке — _docs/bypass-sni-candidates.txt.
+		o.value('github.com', 'github.com — вне Cloudflare');
+		o.value('wikipedia.org', 'wikipedia.org — вне Cloudflare');
+		o.value('mozilla.org', 'mozilla.org — вне Cloudflare');
+		// Российские сайты — отдельным блоком в конце списка, не вперемешку с
+		// остальными: ниже этой строки только они.
+		o.value('yandex.ru', 'RU: yandex.ru — вне Cloudflare');
+		o.value('mail.ru', 'RU: mail.ru — вне Cloudflare');
+		o.value('vk.com', 'RU: vk.com — вне Cloudflare');
+		o.value('ozon.ru', 'RU: ozon.ru — вне Cloudflare');
+		o.value('wildberries.ru', 'RU: wildberries.ru — вне Cloudflare');
+		o.value('mts.ru', 'RU: mts.ru — вне Cloudflare');
+		o.value('rbc.ru', 'RU: rbc.ru — вне Cloudflare');
+		o.value('habr.com', 'RU: habr.com — вне Cloudflare');
 		o.placeholder = 'consumer-masque.cloudflareclient.com';
 		o.optional = true;
 
