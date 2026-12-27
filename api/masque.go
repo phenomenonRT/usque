@@ -269,7 +269,11 @@ func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.
 		// TODO: support PQC
 		h2Headers.Set("pq-enabled", "false")
 
-		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri, fragment, abort)
+		var h2KeepAlive time.Duration
+		if quicConfig != nil {
+			h2KeepAlive = quicConfig.KeepAlivePeriod
+		}
+		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri, fragment, abort, h2KeepAlive)
 		if err != nil {
 			return nil, nil, nil, nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
 		}
@@ -391,7 +395,7 @@ func isRetryableHTTP3ConnectFailure(err error) bool {
 // It honors proxy environment variables and pins dialing to the selected endpoint.
 // When fragment is enabled, the raw TCP connection is wrapped so the TLS
 // ClientHello leaves in multiple TCP segments (DPI bypass).
-func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string, fragment *TLSFragmentConfig, abort *dialAborter) (*http.Client, error) {
+func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI string, fragment *TLSFragmentConfig, abort *dialAborter, keepalivePeriod time.Duration) (*http.Client, error) {
 	if endpoint == nil {
 		return nil, errors.New("missing HTTP/2 endpoint")
 	}
@@ -413,6 +417,16 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			// больше некому его закрыть. Рабочий тоннель держит поток CONNECT
 			// открытым, поэтому под этот таймаут не попадает.
 			IdleConnTimeout: 90 * time.Second,
+			// Без этого HTTP/2-соединение никогда само не шлёт ничего, кроме
+			// данных тоннеля: если NAT/посредник молча вычистит таблицу
+			// трансляции по бездействию (или просто начнёт роутить пакеты в
+			// никуда), разрыв замечается только при следующей записи, минуты
+			// спустя. ReadIdleTimeout заставляет слать HTTP/2 PING при простое
+			// чтения, PingTimeout решает, сколько ждать ответа, прежде чем
+			// считать соединение мёртвым и дать туннелю переподключиться.
+			// Тот же период, что и для keepalive QUIC (--keepalive-period).
+			ReadIdleTimeout: keepalivePeriod,
+			PingTimeout:     15 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
 				dialer := &net.Dialer{}
 				conn, err := dialer.DialContext(ctx, network, endpoint.String())
@@ -440,7 +454,6 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 	dialer := &net.Dialer{}
 	transport := &http.Transport{
 		Proxy:              http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:  true,
 		DisableCompression: true,
 		TLSClientConfig:    tlsConfig,
 		// см. комментарий про брошенные соединения у http2.Transport выше
@@ -484,6 +497,17 @@ func newHTTP2Client(baseTLSConfig *tls.Config, endpoint *net.TCPAddr, connectURI
 			return tlsConn, nil
 		},
 	}
+
+	// ForceAttemptHTTP2 раньше включал h2 без доступа к его настройкам;
+	// ConfigureTransports делает то же самое, но отдаёт сам http2.Transport,
+	// чтобы настроить тот же health-check PING'ами, что и в ветке без прокси —
+	// см. комментарий у ReadIdleTimeout выше.
+	h2Transport, err := http2.ConfigureTransports(transport)
+	if err != nil {
+		return nil, fmt.Errorf("failed to configure HTTP/2 transport: %w", err)
+	}
+	h2Transport.ReadIdleTimeout = keepalivePeriod
+	h2Transport.PingTimeout = 15 * time.Second
 
 	return &http.Client{Transport: transport}, nil
 }
