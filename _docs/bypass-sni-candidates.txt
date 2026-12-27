@@ -1,6 +1,6 @@
 ###############################################################################
 #  SNI-кандидаты для usque / Cloudflare WARP MASQUE (режим --bypass)
-#  Дата сбора: 2026-12-24
+#  Дата сбора: 2026-12-24 (отредактировано: 2026-12-27 — убраны дубли/опечатки)
 #
 #  Проверка: DNS A-записи сверялись с сетями Cloudflare (cloudflare.com/ips-v4).
 #  Источники: usque (api/masque.go, internal/consts.go, README), ntc.party,
@@ -109,7 +109,6 @@ cloudflare-cn.com
 cloudflare-gateway.com
 cloudflare-ipfs.com
 cloudflare-terms-of-service-abuse.com
-cloudflare.pay
 cloudflareclient.com
 cloudflareanycast.net
 cloudflareapps.com
@@ -139,7 +138,6 @@ every1dns.net
 foundationdns.com
 foundationdns.net
 foundationdns.org
-one.one.one
 pacloudflare.com
 warp.plus
 # [!] ECH/ESNI-домены Cloudflare — в РФ не рекомендуется:
